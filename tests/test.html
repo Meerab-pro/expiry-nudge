@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expiry Nudge tests</title>
+  <style>
+    body { margin: 0; padding: 24px 16px; font: 16px/1.5 system-ui, sans-serif; background: #f6f4ee; color: #1e2a23; }
+    main { max-width: 760px; margin: 0 auto; }
+    h1 { margin: 0 0 4px; }
+    #summary { font-size: 1.6rem; font-weight: 800; margin: 12px 0 20px; }
+    .pass { color: #276b45; } .fail { color: #b3261e; }
+    .test { background: #fff; border: 1px solid #e3dfd3; border-left: 6px solid; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+    .test.pass { border-left-color: #276b45; } .test.fail { border-left-color: #b3261e; }
+    .test h2 { font-size: 1rem; margin: 0 0 6px; color: inherit; }
+    pre { margin: 6px 0; padding: 8px; background: #f6f4ee; border-radius: 8px; overflow-x: auto; font-size: .8rem; color: #1e2a23; }
+    .detail { font-size: .85rem; color: #5c6a62; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🧪 Expiry Nudge tests</h1>
+  <p class="detail">Each test pastes a receipt or list into the reader and checks which foods and prices come out. <a href="../index.html">← Back to the app</a></p>
+  <p id="summary">Running…</p>
+  <div id="results"></div>
+</main>
+
+<script src="../js/foods.js"></script>
+<script src="../js/parse.js"></script>
+<script src="../js/ics.js"></script>
+<script src="../js/examples.js"></script>
+<script>
+// Each test: a name, the text to read, and what we expect.
+//   foods:  the food ids found, in order (null = shown but skipped, e.g. paper towels)
+//   prices: (optional) the price found for each row, in order
+const TESTS = [
+  { name: "Full supermarket receipt (header, address, date, totals, card)",
+    text: EXAMPLES[0].text,
+    foods: ["bananas", "strawberries", "milk", "yogurt", "eggs", "chicken", "spinach", "broccoli", "hard-cheese", "bread", null, null],
+    prices: [1.37, 3.99, 3.49, 5.29, 3.19, 7.84, 2.99, 2.18, 3.49, 2.79, 8.99, 2.49] },
+  { name: "Typed list, one per line and with commas",
+    text: "avocados\ncherry tomatoes\nlimes, sour cream",
+    foods: ["avocado", "tomatoes", "limes", "sour-cream"], prices: [null, null, null, null] },
+  { name: "Receipt short forms",
+    text: "CHKN BRST BNLS 1.6LB   7.84 F\nGRND BF 80/20      6.49\nMSHRM WHT SLCD 8OZ   2.29\nSTRAWB 1LB   3.99",
+    foods: ["chicken", "ground-beef", "mushrooms", "strawberries"] },
+  { name: "Quantity on the next line (\"2 @ 0.99\")",
+    text: "CUCUMBER\n  2 @ 0.99          1.98\nMILK              3.49",
+    foods: ["cucumber", "milk"], prices: [1.98, 3.49] },
+  { name: "Weighed item with a price-per-pound line",
+    text: "4011 BANANAS\n  3.04 lb @ 0.59/lb       1.79",
+    foods: ["bananas"], prices: [1.79] },
+  { name: "Only totals and payment lines → nothing found",
+    text: "SUBTOTAL   10.00\nTAX   0.50\nTOTAL   10.50\nVISA ****4417   10.50\nCHANGE DUE   0.00\nTHANK YOU!",
+    foods: [] },
+  { name: "Non-food items are shown but skipped",
+    text: "PAPER TOWELS 6PK   8.99\nTORTILLA CHIPS   3.29\nPEANUT BUTTER   3.99\nLAUNDRY DETERGENT  11.99",
+    foods: [null, null, null, null] },
+  { name: "Longest match wins (cream cheese, sour cream, orange juice, grape tomatoes)",
+    text: "CREAM CHEESE  2.00\nSOUR CREAM  1.99\nORANGE JUICE 52OZ  3.99\nGRAPE TOMATOES  2.99",
+    foods: ["cream-cheese", "sour-cream", "juice", "tomatoes"] },
+  { name: "South Asian names",
+    text: "dahi, paneer, keema, dhania, brinjal, capsicum",
+    foods: ["yogurt", "soft-cheese", "ground-beef", "herbs", "eggplant", "peppers"] },
+  { name: "Urdu / Hindi shopping list",
+    text: "aloo\npyaz\ntamatar\npalak\nbhindi\nhari mirch\ngobi",
+    foods: ["potatoes", "onions", "tomatoes", "spinach", "okra", "chillies", "cauliflower"] },
+  { name: "UK receipt with £ (aubergine, courgettes, coriander)",
+    text: "AUBERGINE   £0.95\nCOURGETTES 500G   £1.20\nCORIANDER   £0.70\nTOTAL   £2.85",
+    foods: ["eggplant", "zucchini", "herbs"], prices: [0.95, 1.20, 0.70] },
+  { name: "European prices with a comma (1,29)",
+    text: "MILK 1L   1,29\nYOGURT   0,89\nSUMME   2,18",
+    foods: ["milk", "yogurt", null], prices: [1.29, 0.89, 2.18],
+    note: "\"SUMME\" (German for total) isn't recognised, so it's shown as skipped. That's fine: skipped rows aren't added." },
+  { name: "Store name, address and date lines are ignored",
+    text: "FRESHWAY MARKET #0412\n123 HARBOR RD\n12/20/2026  10:42 AM\nEGGS 12CT   3.19\nSALMON FILLET   11.98",
+    foods: ["eggs", "salmon"], prices: [3.19, 11.98] },
+  { name: "Big family shop example (codes, weights, savings line)",
+    text: EXAMPLES[2].text,
+    foods: ["bananas", "salmon", "ground-beef", "mushrooms", "peppers", "cucumber", "carrots", "hummus", "blueberries", "apples", "juice", null, null],
+    prices: [1.79, 11.98, 6.49, 2.29, 1.50, 1.98, 1.89, 3.99, 2.50, 4.49, 3.99, 3.29, 11.99] },
+];
+
+// Calendar file checks (for the "Remind me" button)
+const ICS_TESTS = [
+  { name: "Calendar file: CRLF line endings, lines ≤ 75 bytes, required fields",
+    run() {
+      const text = makeIcs([{ uid: "abc", day: "2026-12-25", title: "Use your spinach today",
+        description: "Spinach: goes off Sat 26 Dec\nFrom Expiry Nudge. A long line to make sure folding works properly when the text is far longer than seventy-five bytes 🥬🥬" }],
+        new Date(Date.UTC(2026, 11, 24, 15, 30)));
+      const problems = [];
+      if (!text.endsWith("\r\n")) problems.push("doesn't end with CRLF");
+      if (/[^\r]\n/.test(text)) problems.push("has a bare \\n line ending");
+      const enc = new TextEncoder();
+      text.split("\r\n").forEach((l, i) => { if (enc.encode(l).length > 75) problems.push(`line ${i + 1} is over 75 bytes`); });
+      const unfolded = text.replace(/\r\n /g, "");
+      for (const need of ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:", "BEGIN:VEVENT", "UID:abc@expiry-nudge",
+        "DTSTAMP:20261224T153000Z", "DTSTART:20261225T090000", "DTEND:20261225T091500",
+        "SUMMARY:Use your spinach today", "END:VEVENT", "END:VCALENDAR"]) {
+        if (!unfolded.includes(need)) problems.push("missing " + need);
+      }
+      return { ok: problems.length === 0, got: problems.join("; ") || "all good", show: text };
+    } },
+  { name: "Calendar file: commas and semicolons are escaped",
+    run() {
+      const text = makeIcs([{ uid: "x", day: "2026-12-25", title: "Use your chicken, spinach; today", description: "a\\b" }]);
+      const ok = text.includes("SUMMARY:Use your chicken\\, spinach\\; today") && text.includes("DESCRIPTION:a\\\\b");
+      return { ok, got: ok ? "escaped correctly" : "not escaped", show: text };
+    } },
+];
+
+// ---- run them ----
+const results = document.getElementById("results");
+let passed = 0, total = 0;
+const show = (ok, name, html) => {
+  total++; if (ok) passed++;
+  const div = document.createElement("div");
+  div.className = "test " + (ok ? "pass" : "fail");
+  div.innerHTML = `<h2>${ok ? "✅" : "❌"} ${name}</h2>` + html;
+  results.append(div);
+};
+const esc = s => String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+for (const t of TESTS) {
+  let rows, error = "";
+  try { rows = readGroceries(t.text); } catch (e) { rows = []; error = e.message; }
+  const gotFoods = rows.map(r => r.foodId);
+  const gotPrices = rows.map(r => r.price);
+  let ok = !error && JSON.stringify(gotFoods) === JSON.stringify(t.foods);
+  if (t.prices) ok = ok && JSON.stringify(gotPrices) === JSON.stringify(t.prices);
+  show(ok, esc(t.name),
+    `<pre>${esc(t.text)}</pre>` +
+    `<div class="detail">Expected: ${esc(t.foods.map(f => f ?? "skip").join(", ") || "nothing")}` +
+    (t.prices ? ` · prices ${esc(t.prices.join(", "))}` : "") + `</div>` +
+    `<div class="detail">Got: ${esc(gotFoods.map(f => f ?? "skip").join(", ") || "nothing")}` +
+    (t.prices ? ` · prices ${esc(gotPrices.join(", "))}` : "") + `${error ? " · error: " + esc(error) : ""}</div>` +
+    (t.note ? `<div class="detail">Note: ${esc(t.note)}</div>` : ""));
+}
+for (const t of ICS_TESTS) {
+  let r;
+  try { r = t.run(); } catch (e) { r = { ok: false, got: e.message, show: "" }; }
+  show(r.ok, esc(t.name), `<div class="detail">${esc(r.got)}</div><pre>${esc(r.show.replace(/\r\n/g, "␍␊\n"))}</pre>`);
+}
+const sum = document.getElementById("summary");
+sum.textContent = `${passed}/${total} passed`;
+sum.className = passed === total ? "pass" : "fail";
+document.title = `${passed}/${total} passed · Expiry Nudge tests`;
+</script>
+</body>
+</html>
